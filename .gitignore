@@ -1,0 +1,31 @@
+# Secrets & local configuration (NEVER commit real keys/passwords)
+config.yaml
+*.env
+.env*
+
+# Local runtime data, databases, logs, and generated HTML previews
+data/
+logs/
+output/
+we-mp-rss-data/
+wewe-rss-data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.log
+*.lic
+
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# OS / IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

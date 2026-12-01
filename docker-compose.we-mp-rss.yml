@@ -1,0 +1,17 @@
+services:
+  we-mp-rss:
+    image: ghcr.nju.edu.cn/rachelos/we-mp-rss:latest
+    container_name: we-mp-rss
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    environment:
+      - TZ=Asia/Shanghai
+      - MAX_PAGE=1
+      - SPAN_INTERVAL=30
+      - RSS_PAGE_SIZE=100
+    volumes:
+      - we-mp-rss-vol:/app/data
+
+volumes:
+  we-mp-rss-vol:

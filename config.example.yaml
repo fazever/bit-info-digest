@@ -1,0 +1,161 @@
+# 北京理工大学校内信息聚合与过滤工具 - 配置文件模板
+# 使用方法：复制本文件为 config.yaml，并填入你的实际配置（config.yaml 已被 .gitignore 忽略，不会上传到 GitHub）。
+
+general:
+  # SQLite 数据库路径（用于去重，避免重复推送已看过的消息）
+  db_path: "data/digest.db"
+  # 日志路径
+  log_path: "logs/digest.log"
+  # 仅抓取最近 N 天内发布的内容（避免首次运行拉取太久以前的历史文章）
+  lookback_days: 14
+  # 网络请求超时（秒）
+  request_timeout: 15
+  # 每次运行最多处理的新文章数（防止首次运行消耗过多 Token）
+  max_items_per_run: 100
+
+# =========================================================
+# 1. 信息源配置
+# =========================================================
+sources:
+  # 1.1 微信公众号（通过 we-mp-rss 的 JSON/RSS 接口，或任意标准 RSS/Atom 地址接入）
+  # 推荐直接使用 we-mp-rss 的 JSON Feed，自带精确的公众号名称：http://localhost:8001/feed/all.json
+  rss:
+    - name: "we-mp-rss 全部公众号汇总"
+      url: "http://localhost:8001/feed/all.json"
+      category: "微信公众号"
+      enabled: true
+
+  # 1.2 校内网站（支持任意静态列表页，内置北理工教务部配置）
+  web:
+    - name: "北理工教务部 - 通知公告"
+      url: "https://jwb.bit.edu.cn/tzgg/index.htm"
+      category: "教务部"
+      enabled: true
+      item_selector: ".pageCon .notice ul li"
+      link_selector: "a"
+      title_selector: ".title .gp-ellipsis"
+      date_selector: ".date"
+      # 是否自动抓取正文详情页（用于给大模型提供更完整的上下文）
+      fetch_detail: true
+      detail_selector: ".gp-article, .article, .v_news_content, .pageCon"
+      max_items: 15
+
+    - name: "北理工教务部 - 学科竞赛"
+      url: "https://jwb.bit.edu.cn/xs/pyfa_2/index.htm"
+      category: "教务部-竞赛"
+      enabled: true
+      item_selector: ".pageCon .notice ul li"
+      link_selector: "a"
+      title_selector: ".title .gp-ellipsis"
+      date_selector: ".date"
+      fetch_detail: true
+      detail_selector: ".gp-article, .article, .v_news_content, .pageCon"
+      max_items: 10
+
+# =========================================================
+# 2. 过滤与大模型智能筛选配置
+# =========================================================
+filter:
+  # 你的个人画像（会传给大模型，用于判断哪些消息对你最相关）
+  user_profile: >
+    我是北京理工大学在校学生。平时会看自己学院的通知，但容易漏掉其他学院、书院、
+    校团委、图书馆、教务部和学生社团发布的值得关注的信息。
+    我最关注：学术讲座/论坛、学科竞赛/大创、项目/社团/志愿者招募、奖学金/评优/交换/选拔通知、
+    教务重要安排（选课、考试、实践等）。
+    我想过滤掉：纯宣传报道、活动回顾/总结、喜报/祝贺、领导调研、人物风采、节日祝福、
+    纯党建学习报道、与学生参与无关的行政/面向教师通知。
+
+  # 第一阶段：本地规则预过滤（省 Token、提速度）
+  # 标题命中黑名单关键词且未命中白名单时，直接丢弃，不调用大模型
+  whitelist_keywords:
+    - "讲座"
+    - "报告"
+    - "论坛"
+    - "沙龙"
+    - "竞赛"
+    - "大赛"
+    - "挑战杯"
+    - "互联网+"
+    - "大创"
+    - "招募"
+    - "招新"
+    - "纳新"
+    - "报名"
+    - "选拔"
+    - "遴选"
+    - "通知"
+    - "公告"
+    - "奖学金"
+    - "交流"
+    - "交换"
+    - "实习"
+    - "宣讲"
+    - "工作坊"
+    - "培训"
+    - "选课"
+    - "考试"
+
+  blacklist_keywords:
+    - "喜报"
+    - "热烈祝贺"
+    - "圆满落幕"
+    - "圆满结束"
+    - "成功举办"
+    - "顺利举行"
+    - "活动回顾"
+    - "精彩回顾"
+    - "风采展示"
+    - "人物专访"
+    - "调研指导"
+    - "专题学习"
+    - "主题党日"
+    - "节日快乐"
+    - "晚安"
+    - "早安"
+
+  # 第二阶段：大模型（OpenAI 兼容接口）
+  # 支持 DeepSeek、通义千问(DashScope)、硅基流动、Kimi、Gemini OpenAI 兼容接口等
+  llm:
+    enabled: true
+    # 示例（DeepSeek）: https://api.deepseek.com/v1
+    # 示例（通义千问）: https://dashscope.aliyuncs.com/compatible-mode/v1
+    # 示例（硅基流动）: https://api.siliconflow.cn/v1
+    base_url: "https://api.deepseek.com/v1"
+    # 推荐通过环境变量 BIT_DIGEST_LLM_API_KEY 设置，或直接填在本地 config.yaml 中
+    api_key: ""
+    model: "deepseek-chat"
+    # 相关性分数阈值（1~5分，达到此分数才保留进入邮件汇总）
+    min_score: 3
+    # 正文截断长度（字符数），控制成本
+    max_content_chars: 1800
+
+# =========================================================
+# 3. 汇总输出（邮件推送）
+# =========================================================
+email:
+  enabled: false
+  # 常见邮箱 SMTP 服务器：
+  # 163邮箱: smtp.163.com (端口 465, use_ssl: true，密码填授权密码)
+  # QQ邮箱:  smtp.qq.com  (端口 465, use_ssl: true，密码填授权码)
+  # Gmail:   smtp.gmail.com (端口 465, use_ssl: true，密码填应用专用密码)
+  smtp_host: "smtp.163.com"
+  smtp_port: 465
+  use_ssl: true
+  username: "your_email@163.com"
+  # 推荐通过环境变量 BIT_DIGEST_SMTP_PASSWORD 设置，或直接填邮箱授权码
+  password: ""
+  sender_name: "北理校园情报小助手"
+  to_addrs:
+    - "your_email@163.com"
+  # 即使没有新消息，是否也发送一封“今日无新通知”的邮件
+  send_when_empty: false
+
+# 每次运行时同时在本地保存一份 HTML 日报（方便预览或存档）
+local_output:
+  enabled: true
+  output_dir: "output"
+
+# 微信读书 Cookie 自动续期（突破 24 小时短令牌过期限制，失效时会在邮件顶部发出红色提醒）
+keepalive:
+  enabled: true
+  we_mp_rss_container: "we-mp-rss"
