@@ -159,3 +159,4 @@ local_output:
 keepalive:
   enabled: true
   we_mp_rss_container: "we-mp-rss"
+  browser_profile_dir: "data/weread-edge-profile"

@@ -13,7 +13,7 @@ if (-not (Test-Path $BatPath)) {
 
 $Action = New-ScheduledTaskAction -Execute $BatPath -WorkingDirectory $ProjectDir
 $Trigger = New-ScheduledTaskTrigger -Daily -At $Time
-$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -WakeToRun
 
 Register-ScheduledTask `
     -TaskName $TaskName `

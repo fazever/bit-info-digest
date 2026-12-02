@@ -1,110 +1,235 @@
 from __future__ import annotations
 
+import json
 import logging
 import subprocess
+import time
+from pathlib import Path
 from typing import Any
+
+import requests
 
 logger = logging.getLogger(__name__)
 
-RENEW_SCRIPT = r"""
-import sys
-import yaml
-from driver.weread_qr import WereadQRLogin
+WEREAD_HOME = "https://weread.qq.com/"
+WEREAD_VERIFY_URL = "https://weread.qq.com/web/shelf/sync?userVid=&synckey=0"
 
+WRITE_LIC_SCRIPT = r"""
+import json, sys, yaml
+
+payload = json.loads(sys.stdin.read())
 lic_path = "/app/data/wx.lic"
 try:
     with open(lic_path, "r", encoding="utf-8") as f:
         doc = yaml.safe_load(f) or {}
-except Exception as e:
-    print(f"STATUS=ERROR|读取 wx.lic 失败: {e}")
-    sys.exit(0)
+except FileNotFoundError:
+    doc = {}
 
 wd = doc.get("weread_data")
-if not isinstance(wd, dict) or not wd.get("cookie"):
-    print("STATUS=EXPIRED|未检测到微信读书 Cookie")
-    sys.exit(0)
+if not isinstance(wd, dict):
+    wd = {}
+wd["cookie"] = payload["cookie"]
+if payload.get("vid"):
+    wd["vid"] = str(payload["vid"])
+wd["cookie_refresh_last_ts"] = payload["ts"]
+doc["weread_data"] = wd
 
-c_str = str(wd.get("cookie") or "")
-vid = str(wd.get("vid") or "")
-c_dict = {}
-for part in c_str.split(";"):
-    if "=" in part:
-        k, v = part.split("=", 1)
-        k = k.strip()
-        if k:
-            c_dict[k] = v.strip()
-
-qr = WereadQRLogin()
-renewed = None
-if c_dict.get("wr_rt"):
-    renewed = qr._renew_cookie(c_dict)
-
-final_cookies = renewed or c_dict
-if qr._verify_cookies(final_cookies, vid):
-    if renewed:
-        new_cookie_str = "; ".join(f"{k}={v}" for k, v in renewed.items())
-        wd["cookie"] = new_cookie_str
-        if renewed.get("wr_vid"):
-            wd["vid"] = str(renewed["wr_vid"])
-        doc["weread_data"] = wd
-        with open(lic_path, "w", encoding="utf-8") as f:
-            yaml.safe_dump(doc, f, allow_unicode=True, sort_keys=False)
-        print("STATUS=OK|微信读书 Cookie 已自动续期并验证有效")
-    else:
-        print("STATUS=OK|微信读书 Cookie 验证有效")
-else:
-    print("STATUS=EXPIRED|微信读书登录态已过期，请重新扫码授权")
+with open(lic_path, "w", encoding="utf-8") as f:
+    yaml.safe_dump(doc, f, allow_unicode=True, sort_keys=False)
+print("WRITTEN_OK")
 """
 
 
-def renew_weread_cookie(keepalive_cfg: dict[str, Any]) -> tuple[bool, str]:
-    """调用 we-mp-rss 容器内的微信读书 renewal 接口自动续期 Cookie。
+def _extract_weread_cookies(context) -> tuple[dict[str, str], str]:
+    cookies = context.cookies([WEREAD_HOME])
+    jar: dict[str, str] = {}
+    for c in cookies:
+        name = str(c.get("name") or "").strip()
+        val = str(c.get("value") or "").strip()
+        if name and val:
+            jar[name] = val
+    cookie_str = "; ".join(f"{k}={v}" for k, v in jar.items())
+    return jar, cookie_str
 
-    返回 (是否有效, 需要提醒用户的告警文案；正常时为空字符串)。
-    """
-    if not keepalive_cfg.get("enabled", False):
-        return True, ""
 
-    container = str(keepalive_cfg.get("we_mp_rss_container", "we-mp-rss")).strip() or "we-mp-rss"
+def _verify_cookie_str(cookie_str: str) -> bool:
+    if not cookie_str or "wr_vid=" not in cookie_str or "wr_skey=" not in cookie_str:
+        return False
+    try:
+        resp = requests.get(
+            WEREAD_VERIFY_URL,
+            headers={
+                "Cookie": cookie_str,
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+                ),
+                "Origin": "https://weread.qq.com",
+                "Referer": "https://weread.qq.com/",
+                "Accept": "application/json, text/plain, */*",
+            },
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            return False
+        data = resp.json()
+        if isinstance(data, dict) and data.get("errCode") in (-2012, -2013):
+            return False
+        return True
+    except Exception as exc:
+        logger.debug("验证微信读书 Cookie 异常: %s", exc)
+        return False
+
+
+def _sync_cookie_to_container(container: str, cookie_str: str, vid: str) -> tuple[bool, str]:
+    payload = json.dumps({"cookie": cookie_str, "vid": vid, "ts": time.time()}, ensure_ascii=False)
     try:
         proc = subprocess.run(
-            ["docker", "exec", container, "/app/env_x86_64/bin/python3", "-c", RENEW_SCRIPT],
+            ["docker", "exec", "-i", container, "/app/env_x86_64/bin/python3", "-c", WRITE_LIC_SCRIPT],
+            input=payload,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=45,
+            timeout=30,
         )
     except FileNotFoundError:
-        logger.warning("未找到 docker 命令，跳过微信读书自动续期。")
-        return True, ""
+        return False, "未找到 docker 命令，无法写入 we-mp-rss 容器。"
     except Exception as exc:
-        logger.warning("执行微信读书自动续期异常: %s", exc)
-        return False, f"微信读书自动续期执行异常（请确认 Docker 与 {container} 容器正在运行）: {exc}"
+        return False, f"写入 {container} 容器失败: {exc}"
 
-    output = (proc.stdout or "") + "\n" + (proc.stderr or "")
-    for line in output.splitlines():
-        line = line.strip()
-        if line.startswith("STATUS=OK|"):
-            logger.info("Keepalive 成功: %s", line.split("|", 1)[1])
-            return True, ""
-        if line.startswith("STATUS=EXPIRED|"):
-            detail = line.split("|", 1)[1]
-            logger.warning("Keepalive 失败: %s", detail)
-            return (
-                False,
-                f"{detail}。请打开 http://localhost:8001 点击页面中间绿色「微信读书授权」重新扫码。",
+    if proc.returncode != 0 or "WRITTEN_OK" not in (proc.stdout or ""):
+        detail = ((proc.stderr or "") + " " + (proc.stdout or "")).strip()[:200]
+        return False, f"无法写入 {container} 容器（请确认 Docker Desktop 正在运行）: {detail}"
+    return True, ""
+
+
+def _launch_persistent_context(p, profile_dir: Path, headless: bool):
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    launch_args = [
+        "--disable-blink-features=AutomationControlled",
+    ]
+    for channel in ("msedge", "chrome"):
+        try:
+            return p.chromium.launch_persistent_context(
+                user_data_dir=str(profile_dir),
+                channel=channel,
+                headless=headless,
+                viewport={"width": 1280, "height": 820},
+                args=launch_args,
             )
-        if line.startswith("STATUS=ERROR|"):
-            detail = line.split("|", 1)[1]
-            logger.warning("Keepalive 错误: %s", detail)
-            return False, f"微信读书登录态检查出错：{detail}"
+        except Exception as exc:
+            logger.debug("channel=%s 启动失败: %s", channel, exc)
+    return p.chromium.launch_persistent_context(
+        user_data_dir=str(profile_dir),
+        headless=headless,
+        viewport={"width": 1280, "height": 820},
+        args=launch_args,
+    )
 
-    if proc.returncode != 0:
-        logger.warning("docker exec 返回非 0 (%d): %s", proc.returncode, output[:300])
+
+def interactive_weread_login(keepalive_cfg: dict[str, Any], wait_seconds: int = 240) -> bool:
+    """弹出本机 Edge 浏览器让用户登录 weread.qq.com，保存完整浏览器指纹与 Cookie 到容器。"""
+    from playwright.sync_api import sync_playwright
+
+    profile_dir = Path(keepalive_cfg.get("browser_profile_dir", "data/weread-edge-profile")).resolve()
+    container = str(keepalive_cfg.get("we_mp_rss_container", "we-mp-rss")).strip() or "we-mp-rss"
+
+    logger.info("正在打开 Edge 浏览器进入微信读书，请在弹出的窗口中扫码登录（手机确认页建议取消勾选“24小时后自动退出”）...")
+    with sync_playwright() as p:
+        ctx = _launch_persistent_context(p, profile_dir, headless=False)
+        try:
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.goto(WEREAD_HOME, wait_until="domcontentloaded", timeout=30000)
+
+            # 如果页面上有“登录”按钮且尚未登录，尝试自动点一下弹出二维码
+            time.sleep(2)
+            jar, cookie_str = _extract_weread_cookies(ctx)
+            if not _verify_cookie_str(cookie_str):
+                try:
+                    btn = page.locator("text=登录").first
+                    if btn.is_visible(timeout=2000):
+                        btn.click()
+                except Exception:
+                    pass
+
+            deadline = time.time() + wait_seconds
+            while time.time() < deadline:
+                jar, cookie_str = _extract_weread_cookies(ctx)
+                if _verify_cookie_str(cookie_str):
+                    # 多留 2 秒让页面把 wr_gid / wr_fp 等完整指纹 Cookie 写齐
+                    time.sleep(2)
+                    jar, cookie_str = _extract_weread_cookies(ctx)
+                    vid = jar.get("wr_vid", "")
+                    ok, err = _sync_cookie_to_container(container, cookie_str, vid)
+                    if ok:
+                        logger.info(
+                            "微信读书浏览器登录成功！已获取 %d 个完整 Cookie 字段（含指纹）并同步至 %s。",
+                            len(jar),
+                            container,
+                        )
+                        return True
+                    logger.error("登录成功但同步容器失败: %s", err)
+                    return False
+                time.sleep(2)
+
+            logger.warning("等待扫码超时（%d 秒），请重试。", wait_seconds)
+            return False
+        finally:
+            ctx.close()
+
+
+def renew_weread_cookie(keepalive_cfg: dict[str, Any]) -> tuple[bool, str]:
+    """静默启动持久化 Edge Profile 访问 weread.qq.com 自动刷新完整 Cookie 并同步回容器。"""
+    if not keepalive_cfg.get("enabled", False):
+        return True, ""
+
+    profile_dir = Path(keepalive_cfg.get("browser_profile_dir", "data/weread-edge-profile")).resolve()
+    container = str(keepalive_cfg.get("we_mp_rss_container", "we-mp-rss")).strip() or "we-mp-rss"
+
+    if not profile_dir.exists():
         return (
             False,
-            f"无法连接到 {container} 容器（可能 Docker Desktop 未启动），公众号同步将暂停。",
+            "尚未完成本机浏览器微信读书登录。请双击项目目录下的 login_weread.bat 扫码登录一次，即可开启自动保活。",
         )
 
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        logger.warning("未安装 playwright，跳过浏览器自动保活。")
+        return True, ""
+
+    try:
+        with sync_playwright() as p:
+            ctx = _launch_persistent_context(p, profile_dir, headless=True)
+            try:
+                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                page.goto(WEREAD_HOME, wait_until="networkidle", timeout=35000)
+                # 等待微信读书前端脚本完成可能的自动 renewal
+                time.sleep(3)
+                jar, cookie_str = _extract_weread_cookies(ctx)
+            finally:
+                ctx.close()
+    except Exception as exc:
+        logger.warning("静默启动 Edge 刷新微信读书 Cookie 失败: %s", exc)
+        return False, f"微信读书自动保活启动失败：{exc}"
+
+    if not _verify_cookie_str(cookie_str):
+        logger.warning("微信读书浏览器会话已失效（当前 Cookie 键：%s）。", list(jar.keys()))
+        return (
+            False,
+            "微信读书登录态已过期，请双击项目目录下的 login_weread.bat 在弹出的浏览器里重新扫码一次。",
+        )
+
+    vid = jar.get("wr_vid", "")
+    ok, err = _sync_cookie_to_container(container, cookie_str, vid)
+    if not ok:
+        logger.warning("Keepalive 同步容器失败: %s", err)
+        return False, err
+
+    logger.info(
+        "Keepalive 成功: 已通过本机浏览器刷新微信读书完整 Cookie（%d 个字段）并同步至 %s。",
+        len(jar),
+        container,
+    )
     return True, ""

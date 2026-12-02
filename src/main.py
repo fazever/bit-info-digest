@@ -11,7 +11,7 @@ import yaml
 
 from src.fetchers import fetch_rss_sources, fetch_web_sources
 from src.filter_llm import ArticleFilter
-from src.keepalive import renew_weread_cookie
+from src.keepalive import interactive_weread_login, renew_weread_cookie
 from src.mailer import render_digest_html, save_local_html, send_email
 from src.models import DigestItem
 from src.storage import Storage
@@ -171,7 +171,19 @@ def main() -> None:
         action="store_true",
         help="仅执行微信读书 Cookie 自动续期，不抓取文章也不发邮件",
     )
+    parser.add_argument(
+        "--weread-login",
+        action="store_true",
+        help="弹出本机 Edge 浏览器扫码登录微信读书，并同步完整 Cookie 到 we-mp-rss",
+    )
     args = parser.parse_args()
+    if args.weread_login:
+        cfg = load_config(Path(args.config))
+        general = cfg.get("general", {}) or {}
+        setup_logging(general.get("log_path", "logs/digest.log"))
+        ok = interactive_weread_login(cfg.get("keepalive", {}) or {})
+        sys.exit(0 if ok else 1)
+
     run_pipeline(
         config_path=Path(args.config),
         dry_run=args.dry_run,

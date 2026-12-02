@@ -15,10 +15,10 @@
 - **去重与邮件日报**：
   - SQLite 本地去重库，确保看过的通知绝不重复推送。
   - 移动端友好的 HTML 分类日报，底部附带「已自动过滤列表」供核对，避免误杀漏看。
-- **微信读书 Cookie 自动续期 + 失效预警**：
-  - 定时调用官方 `/web/login/renewal` 接口，使用长令牌 `wr_rt` 自动刷新 `wr_skey`，突破 24 小时退出限制；若长令牌最终失效，会在邮件顶部发出醒目的红色提醒。
+- **微信读书浏览器自动保活 + 失效预警**：
+  - 通过 `login_weread.bat` 用本机 Edge/Chrome 持久化配置登录一次 `weread.qq.com`（获取含 `wr_fp`/`wr_gid` 的完整浏览器指纹 Cookie），后续定时任务静默刷新并自动同步回 `we-mp-rss`；若登录态最终失效，会在邮件顶部发出醒目的红色提醒。
 - **Windows 全自动定时运行**：
-  - 一键注册 Windows 任务计划程序（含错过自动补跑 `StartWhenAvailable`）。
+  - 一键注册 Windows 任务计划程序（支持错过自动补跑 `StartWhenAvailable` 及插电睡眠唤醒 `WakeToRun`）。
 
 ---
 
@@ -30,7 +30,8 @@ bit-info-digest/
 ├── docker-compose.we-mp-rss.yml # we-mp-rss 一键部署配置（含国内镜像源与原生数据卷）
 ├── requirements.txt             # Python 依赖
 ├── run_digest.bat               # Windows 一键运行脚本
-├── register_task.ps1            # Windows 定时任务注册脚本（日报 + 自动续期）
+├── login_weread.bat             # 本机 Edge 扫码登录微信读书并同步完整 Cookie
+├── register_task.ps1            # Windows 定时任务注册脚本（日报 + 自动保活）
 ├── src/
 │   ├── main.py                  # 主流程与 CLI 入口
 │   ├── models.py                # 数据结构定义
@@ -68,7 +69,7 @@ docker compose -f docker-compose.we-mp-rss.yml up -d
 
 1. 浏览器访问 `http://localhost:8001`，使用默认账号登录（用户名 `admin`，默认密码 `admin@123`，登录后建议修改）。
 2. 在后台点击 **「订阅管理」→「+ 订阅」** 搜索并添加你要跟踪的北理各公众号。
-3. 点击页面中间绿色按钮 **「微信读书授权」**，使用手机微信扫码授权（直连微信读书接口，避免公众平台 `200013` 频率限制）。
+3. 运行项目根目录下的 **`login_weread.bat`**（或在 `we-mp-rss` 后台点击绿色「微信读书授权」），用微信扫码登录微信读书；使用 `login_weread.bat` 可通过本机 Edge 持久化配置自动保活完整 Cookie（含 `wr_fp`/`wr_gid`）。
 4. 在左侧 **「消息任务」** 中新建定时同步任务：
    - Cron 表达式建议设为 `0 8,19 * * *`（每天早 8 点、晚 7 点各同步一次）；
    - 公众号留空（对全部公众号生效），状态设为启用；
