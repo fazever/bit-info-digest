@@ -11,7 +11,7 @@ import yaml
 
 from src.fetchers import fetch_rss_sources, fetch_web_sources
 from src.filter_llm import ArticleFilter
-from src.keepalive import interactive_weread_login, renew_weread_cookie
+from src.keepalive import interactive_weread_login, renew_weread_cookie, trigger_we_mp_rss_sync
 from src.mailer import render_digest_html, save_local_html, send_email
 from src.models import DigestItem
 from src.storage import Storage
@@ -54,13 +54,17 @@ def run_pipeline(
 
     alerts: list[str] = []
     keepalive_cfg = cfg.get("keepalive", {}) or {}
+    keepalive_ok = True
     if keepalive_cfg.get("enabled", False):
-        ok, alert_msg = renew_weread_cookie(keepalive_cfg)
-        if not ok and alert_msg:
+        keepalive_ok, alert_msg = renew_weread_cookie(keepalive_cfg)
+        if not keepalive_ok and alert_msg:
             alerts.append(alert_msg)
 
     if keepalive_only:
         return None
+
+    if keepalive_cfg.get("enabled", False) and keepalive_ok:
+        trigger_we_mp_rss_sync(keepalive_cfg)
 
     timeout = int(general.get("request_timeout", 15))
     lookback_days = int(general.get("lookback_days", 7))
@@ -97,7 +101,9 @@ def run_pipeline(
             logger.info("新文章数 (%d) 超过单次上限 (%d)，仅处理前 %d 篇。", len(new_articles), max_items, max_items)
             new_articles = new_articles[:max_items]
 
-        if not new_articles and not alerts:
+        email_cfg = cfg.get("email", {}) or {}
+        send_when_empty = bool(email_cfg.get("send_when_empty", False))
+        if not new_articles and not alerts and not send_when_empty:
             logger.info("没有需要处理的新文章。")
             return None
 
@@ -126,11 +132,13 @@ def run_pipeline(
             out_path = save_local_html(html_content, local_cfg.get("output_dir", "output"))
             logger.info("本地 HTML 日报已保存: %s", out_path.resolve())
 
-        email_cfg = cfg.get("email", {}) or {}
-        should_send = bool(kept_items) or bool(alerts) or bool(email_cfg.get("send_when_empty", False))
+        should_send = bool(kept_items) or bool(alerts) or send_when_empty
         if not dry_run and should_send:
             prefix = "【需重新扫码】" if alerts else ""
-            subject = f"{prefix}北理校园信息汇总 ({datetime.now().strftime('%m-%d')}) · 精选 {len(kept_items)} 条"
+            if kept_items:
+                subject = f"{prefix}北理校园信息汇总 ({datetime.now().strftime('%m-%d')}) · 精选 {len(kept_items)} 条"
+            else:
+                subject = f"{prefix}北理校园信息汇总 ({datetime.now().strftime('%m-%d')}) · 今日无新精选（运行正常）"
             sent = send_email(email_cfg, subject, html_content)
             if sent:
                 storage.mark_sent([it.article.uid for it in kept_items])

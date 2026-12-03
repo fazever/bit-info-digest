@@ -160,3 +160,8 @@ keepalive:
   enabled: true
   we_mp_rss_container: "we-mp-rss"
   browser_profile_dir: "data/weread-edge-profile"
+  sync_before_fetch: true
+  we_mp_rss_url: "http://localhost:8001"
+  we_mp_rss_username: "admin"
+  we_mp_rss_password: "admin@123"
+  sync_timeout: 90

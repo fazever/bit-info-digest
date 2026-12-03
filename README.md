@@ -15,8 +15,9 @@
 - **去重与邮件日报**：
   - SQLite 本地去重库，确保看过的通知绝不重复推送。
   - 移动端友好的 HTML 分类日报，底部附带「已自动过滤列表」供核对，避免误杀漏看。
-- **微信读书浏览器自动保活 + 失效预警**：
-  - 通过 `login_weread.bat` 用本机 Edge/Chrome 持久化配置登录一次 `weread.qq.com`（获取含 `wr_fp`/`wr_gid` 的完整浏览器指纹 Cookie），后续定时任务静默刷新并自动同步回 `we-mp-rss`；若登录态最终失效，会在邮件顶部发出醒目的红色提醒。
+- **微信读书浏览器自动保活 + 发信前实时同步 + 失效预警**：
+  - 通过 `login_weread.bat` 用本机 Edge/Chrome 持久化配置登录一次 `weread.qq.com`（获取含 `wr_fp`/`wr_gid` 的完整浏览器指纹 Cookie），后续定时任务静默刷新并自动同步回 `we-mp-rss`；
+  - 每次生成日报前自动触发一次 `we-mp-rss` 实时同步（`sync_before_fetch: true`），即使电脑休眠错过了 `we-mp-rss` 内置定时点，唤醒补跑时也能拉到最新推送；若登录态最终失效，会在邮件顶部发出醒目的红色提醒。
 - **Windows 全自动定时运行**：
   - 一键注册 Windows 任务计划程序（支持错过自动补跑 `StartWhenAvailable` 及插电睡眠唤醒 `WakeToRun`）。
 

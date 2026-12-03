@@ -233,3 +233,57 @@ def renew_weread_cookie(keepalive_cfg: dict[str, Any]) -> tuple[bool, str]:
         container,
     )
     return True, ""
+
+
+def trigger_we_mp_rss_sync(keepalive_cfg: dict[str, Any]) -> bool:
+    """在拉取 RSS 之前，主动触发 we-mp-rss 同步全部启用中的消息任务，避免电脑睡眠错过 19:00 同步点。"""
+    if not keepalive_cfg.get("sync_before_fetch", True):
+        return True
+
+    base_url = str(keepalive_cfg.get("we_mp_rss_url", "http://localhost:8001")).rstrip("/")
+    username = str(keepalive_cfg.get("we_mp_rss_username", "admin")).strip()
+    password = str(keepalive_cfg.get("we_mp_rss_password", "admin@123")).strip()
+    sync_timeout = int(keepalive_cfg.get("sync_timeout", 90))
+
+    try:
+        login_resp = requests.post(
+            f"{base_url}/api/v1/wx/auth/login",
+            data={"username": username, "password": password},
+            timeout=10,
+        )
+        login_resp.raise_for_status()
+        tok = (login_resp.json().get("data") or {}).get("access_token", "")
+        if not tok:
+            logger.warning("登录 we-mp-rss 失败（未返回 token），跳过前置同步。")
+            return False
+
+        headers = {"Authorization": f"Bearer {tok}"}
+        tasks_resp = requests.get(f"{base_url}/api/v1/wx/message_tasks?limit=20", headers=headers, timeout=10)
+        tasks_resp.raise_for_status()
+        task_list = (tasks_resp.json().get("data") or {}).get("list") or []
+        active_tasks = [t for t in task_list if t.get("status") == 1 and t.get("id")]
+        if not active_tasks:
+            logger.info("we-mp-rss 中未找到启用中的消息任务，跳过前置同步。")
+            return False
+
+        for task in active_tasks:
+            tid = task["id"]
+            tname = task.get("name") or tid
+            logger.info("正在触发 we-mp-rss 实时同步任务 [%s]...", tname)
+            try:
+                # 触发同步；即使接口在后台排队完成，也等待一小段时间让 21 个号入库
+                r = requests.get(
+                    f"{base_url}/api/v1/wx/message_tasks/{tid}/run",
+                    headers=headers,
+                    timeout=sync_timeout,
+                )
+                logger.info("we-mp-rss 同步任务 [%s] 响应状态: %d", tname, r.status_code)
+            except requests.Timeout:
+                logger.info("we-mp-rss 同步接口等待 %ds 后返回（后台仍在执行），继续后续拉取。", sync_timeout)
+
+        # 给数据库落盘留出 3 秒缓冲
+        time.sleep(3)
+        return True
+    except Exception as exc:
+        logger.warning("触发 we-mp-rss 前置同步异常（将继续读取已有缓存）: %s", exc)
+        return False
